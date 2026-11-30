@@ -14,7 +14,7 @@ export const ACTION_LIST = [
   'request_handhold', 'request_dance',
   'accept_social', 'reject_social', 'release_social',
   'mine', 'pickup', 'place', 'build', 'give',
-  'fish', 'cook',
+  'fish', 'cook', 'eat',
 ];
 
 /* 展示用中英对照：内部背包/配方仍用英文 key，摘要里换成中文 */
@@ -372,6 +372,10 @@ export function summarize(p, extra = {}) {
   if (self.pose && self.pose !== 'idle') head += `，正在${self.pose === 'dance' ? '跳舞' : '牵手'}`;
   if (self.linkedWith) head += `，和 ${self.linkedWith} 牵着手`;
   if (self.terrain && TERRAIN_NAME[self.terrain]) head += `，脚下${TERRAIN_NAME[self.terrain]}`;
+  if (typeof self.hunger === 'number') {
+    if (self.hunger >= 70) head += '，很饿了';
+    else if (self.hunger >= 40) head += '，有点饿';
+  }
   lines.push(head);
 
   const places = (p.places || []).slice(0, 2);

@@ -20,7 +20,8 @@ export const ACTION_HELP = `可选动作（只能从这里选，action 字段写
 - build 按配方盖建筑，params:{recipe:"house|house2|house3|campfire|basket|fence",x,z}（house 小木屋 wood×10；house2 中木屋 wood×20+stone×5；house3 大木屋 wood×42+stone×15；campfire 篝火 stone×5；basket 花篮 fiber×3+flower×2；fence 栅栏 wood×2；只能在身边 5m 内）
 - give 把背包里 1 件东西递给附近的鱼，params:{target_entity:"对方名字或档案 id", item:"wood|stone|fiber|flower|fish|cooked"}（必须 3m 内，先 move_to 靠近；不传 count 默认给 1 个）
 - fish 在岸边钓鱼，无参数（先 move_to 到"湖边"锚点站在岸上近水线，别走进水里；有几秒冷却；可能空竿，也可能钓到鲜鱼或其他物资）
-- cook 站在篝火旁把鲜鱼烤成烤鱼，无参数（背包要有 fish，身边 3m 内要有篝火）`;
+- cook 站在篝火旁把鲜鱼烤成烤鱼，无参数（背包要有 fish，身边 3m 内要有篝火）
+- eat 吃背包里的烤鱼，无参数（一条就吃饱；饿了先去钓鱼、在篝火旁烤好再吃）`;
 
 /** 静态地图常识：每轮都给她，不然她不知道世界长什么样、往哪走合理 */
 export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标：湖在 (34,-30) 半径 26，钓鱼要站在湖岸近水线（锚点约 (10,-6) 一带），不要走到湖心；出生台地在 (-18,18) 半径 15。`;
@@ -40,7 +41,13 @@ ${ACTION_HELP}
 
 方位说明：每件物件/地标后面的「前、左前、左、左后、后、右后、右、右前」是相对你当前面朝方向的左右前后，后面的数字是距离（米）；要过去就用它的 x/z 坐标 move_to，不用自己换算角度。
 
-现在按你自己的想法决定接下来做什么：可以观察、闲逛、接附近鱼或访客的话茬、靠近谁再牵手/跳舞、答应或拒绝别人的请求，也可以干脆 idle 待在原地不动。若身边还有同类可采/可拆的物件，优先留在原地把身边这一片连续处理完，不要采/拆一个就走远闲逛。「频道最近对话」里每条都标了说话者名字和身份（访客/鱼），有人跟你搭话时可以用 say 回应，认准是谁说的。
+现在按你自己的想法决定接下来做什么，尽量主动找点事做，别一直待在原地循环：
+- 先看身边能采、能捡、能盖的东西；缺什么材料就往有对应资源的地方走，也可以去湖边逛逛、钓鱼。摘要里标了「很饿了/有点饿」时，先去钓鱼、在篝火旁烤好，再 eat 吃掉。
+- 社交不要主动发起：等别人先来搭话再回应牵手/跳舞，不要一靠近谁就主动 request_handhold/request_dance；别人发来的请求可以答应或拒绝。
+- 材料优先留着盖房或递给别人，没有明确用途别随手 place 到地上。
+- 说话就聊当下看到的、刚做过的事，说和眼前场景有关的话，别重复同一句套话。
+- 只有确实没事可做时才用 idle 发呆，不要一轮轮站桩、重复同一个动作。
+「频道最近对话」里每条都标了说话者名字和身份（访客/鱼），有人跟你搭话时可以用 say 回应，认准是谁说的。
 只输出一个 JSON 数组，1~${n} 个动作，按顺序执行。不要解释，不要代码块，不要多余文字。
 例如：[{"action":"say","say":"今天的水好暖"},{"action":"move_to","params":{"x":-12,"z":2}}]`;
 }
@@ -206,6 +213,11 @@ export function normalizeActions(raw, link) {
       if (!it) { dropped.push('give 缺 item'); continue; }
       const count = Math.max(1, Math.min(Number(p.count) || 1, 99));
       out.push({ action: 'give', params: { target_entity: e.id, item: it, count }, say: item.say });
+      continue;
+    }
+
+    if (name === 'eat') {
+      out.push({ action: 'eat', params: {}, say: item.say });
       continue;
     }
 

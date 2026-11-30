@@ -97,6 +97,14 @@ test('normalizeActions：give 缺物品进 dropped；数量钳在 1~99', () => {
   assert.equal(zero.actions[0].params.count, 1)
 })
 
+test('normalizeActions：eat 无参数直接收进动作列表', () => {
+  const link = makeLink()
+  const { actions } = normalizeActions([{ action: 'eat' }], link)
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].action, 'eat')
+  assert.deepEqual(actions[0].params, {})
+})
+
 test('normalizeActions：不认识的动作进 dropped，非数组输入给兜底提示', () => {
   const link = makeLink()
   const unknown = normalizeActions([{ action: 'fly' }], link)

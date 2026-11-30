@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.4',
+  version: '0.1.5',
   api: 1,
   description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。',
   navGroup: 'market',
@@ -79,6 +79,7 @@ export default {
       profile: { profileId: '', token: '' },
       lastDiaryDate: '',
       pendingNote: null,
+      noProfileStreak: 0,   // 连续收到“自己不在在线表”(NO_SUCH_PROFILE) 的次数，达到阈值主动重连
     };
 
     /* 档案凭证（profileId + token）持久化在模块数据文件里，不写进面板配置 */
@@ -178,7 +179,7 @@ export default {
         onStatus: (st, err) => {
           if (st === 'error') state.lastError = err;
           debugLog('status', { status: st, err: err || '' });
-          if (st === 'connected') { state.lastThinkAt = 0; void flushPendingDiary(); }         // 进场后马上想一次；补发断连时存下的日记
+          if (st === 'connected') { state.lastThinkAt = 0; state.noProfileStreak = 0; void flushPendingDiary(); }         // 进场后马上想一次；补发断连时存下的日记
         },
       });
       state.link.connect();
@@ -257,6 +258,23 @@ export default {
           const confirmed = r.confirmed !== false;   // 服务端回执无此字段视为已确认；超时未确认显式 false
           results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, confirmed, code: r.code || '', detail: r.detail || null });
           debugLog('act', { action: a.action, params: a.params, ok: !!r.accepted, confirmed, code: r.code || '', message: r.message || '', detail: r.detail || null });
+
+          if (r.code === 'NO_SUCH_PROFILE') {
+            // 自己这条鱼已不在服务端在线表（多为重连顶替竞态）：ws 看着没断，动作却全被拒。
+            // 连续两次就主动断开重连、重新握手找回档案，别一直对着死连接发动作。
+            state.noProfileStreak += 1;
+            if (state.noProfileStreak >= 2) {
+              debugLog('selfheal', { reason: 'NO_SUCH_PROFILE', streak: state.noProfileStreak });
+              try { state.link && state.link.dispose(); } catch (e) { /* ignore */ }
+              state.link = null; state.key = '';
+              const fresh = ensure();
+              if (fresh) fresh.connect();
+              break;
+            }
+          } else if (r.accepted) {
+            state.noProfileStreak = 0;
+          }
+
           if (!r.accepted) {
             api.log.debug(`开放世界：${a.action} 被拒 ${r.code} ${r.message || ''}`);
             // 被拒的动作后面通常跟着依赖它的动作（比如牵手失败），直接停
