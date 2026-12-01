@@ -26,6 +26,10 @@ const CODE_HINT = {
   NOT_ENOUGH_MATERIAL: '材料不够，先去采集',
   UNKNOWN_RECIPE: '没有这个建造配方',
   NOT_IMPLEMENTED_IN_V1: '这个动作服务端 v1 还没做（挖矿/拾取/放置）',
+  BOARD_TOO_FAR: '离留言板太远，先走到板边 4 米内再写',
+  BOARD_EMPTY: '留言为空或纯标点',
+  BOARD_TOO_LONG: '留言超过 20 字，缩短一点',
+  BOARD_ALREADY_POSTED: '距上次留言还不满 10 个游戏日，过段时间再来',
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
@@ -34,9 +38,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.5',
+  version: '0.1.6',
   api: 1,
-  description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。',
+  description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。服务器在海外，国内网络波动连不上属正常。',
   navGroup: 'market',
   panel: 'panel.js',
 
@@ -80,6 +84,7 @@ export default {
       lastDiaryDate: '',
       pendingNote: null,
       noProfileStreak: 0,   // 连续收到“自己不在在线表”(NO_SUCH_PROFILE) 的次数，达到阈值主动重连
+      stillStreak: 0,       // 连续几轮思考都没发生位移（没发 move_to），用来触发“出去逛逛”兜底提示
     };
 
     /* 档案凭证（profileId + token）持久化在模块数据文件里，不写进面板配置 */
@@ -236,7 +241,7 @@ export default {
         let prompt;
         if (kind === 'social' && focus) prompt = buildSocialPrompt(summary, focus);
         else if (kind === 'suggestion') prompt = buildSuggestionPrompt(summary, (extra && extra.text) || '');
-        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2 });
+        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2, stillStreak: state.stillStreak });
 
         const raw = await api.think(prompt, { title: '开放世界·' + kind, timeoutMs: 120_000 });
 
@@ -293,6 +298,31 @@ export default {
           .join(' → ');
 
         recordActivity(results);
+
+        const active = results.some((r) => r.ok && r.action !== 'idle');
+        const moved = results.some((r) => r.action === 'move_to' && r.ok);
+        state.stillStreak = moved ? 0 : state.stillStreak + 1;
+
+        // 硬兜底：连续多轮啥实事都没干、也没挪窝（守在篝火/房子旁发呆站桩），主动挪到附近空地逛逛。
+        // 只在自主思考轮触发；正在牵手/跳舞不硬拆伴；落点由服务端做地形与回弹校验，被拒不重试。
+        if (kind === 'auto' && !active && !moved && state.stillStreak >= 3 && link.perception && link.perception.self) {
+          const self = link.perception.self;
+          const linked = self.linkedWith || (self.pose && self.pose !== 'idle');
+          const sx = Number(self.x), sz = Number(self.z);
+          if (!linked && Number.isFinite(sx) && Number.isFinite(sz)) {
+            const ang = Math.random() * Math.PI * 2;
+            const dist = 5 + Math.random() * 3;
+            const tx = Number((sx + Math.cos(ang) * dist).toFixed(1));
+            const tz = Number((sz + Math.sin(ang) * dist).toFixed(1));
+            const r = await link.act('move_to', { x: tx, z: tz });
+            results.push({ action: 'move_to', say: '', ok: !!r.accepted, confirmed: r.confirmed !== false, code: r.code || '', detail: r.detail || null });
+            if (r.accepted) {
+              state.stillStreak = 0;
+              debugLog('stroll', { reason: '连续站桩兜底外出', to: { x: tx, z: tz } });
+            }
+            await sleep(travelSeconds(sx, sz, tx, tz) * 1000 + 500);
+          }
+        }
 
         enqueue(() => maybeWriteDiary());
 
@@ -396,6 +426,7 @@ export default {
       accept_social: '答应了别人的请求',
       reject_social: '拒绝了别人的请求',
       release_social: '松开了手',
+      post_board: '在留言板留了言',
     };
 
     function recordActivity(results) {
@@ -453,7 +484,7 @@ export default {
         name: 'world_act',
         description: '在 3D 开放世界里做一件事：走动、说话、牵手、跳舞、答应或拒绝请求、松手、采集、摆放、盖房子。只有连上世界时有用。',
         properties: {
-          action: { type: 'string', enum: ['move_to', 'idle', 'say', 'request_handhold', 'request_dance', 'accept_social', 'reject_social', 'release_social', 'mine', 'pickup', 'place', 'build', 'give', 'fish', 'cook'], description: '要做的动作' },
+          action: { type: 'string', enum: ['move_to', 'idle', 'say', 'request_handhold', 'request_dance', 'accept_social', 'reject_social', 'release_social', 'mine', 'pickup', 'place', 'build', 'give', 'fish', 'cook', 'eat', 'post_board'], description: '要做的动作' },
           target: { type: 'string', description: '牵手/跳舞写对方名字；答应/拒绝写 request_id；mine 写物件 id；give 写对方名字' },
           place: { type: 'string', description: 'move_to 的目的地名：湖边 / 台地（不给地名就用 x、z 坐标）' },
           x: { type: 'number', description: 'move_to / place / build 的 x 坐标' },
@@ -505,6 +536,10 @@ export default {
             params = { target_entity: e.id, item: String(args.item).trim(), count: Math.max(1, Number(args.count) || 1) };
           } else if (a === 'fish' || a === 'cook') {
             params = {};
+          } else if (a === 'post_board') {
+            const text = String(args.text || args.say || '').trim();
+            if (!text) return { ok: false, message: 'post_board 要写留言内容（text，不超过 20 字）' };
+            params = { text: text.slice(0, 20) };
           }
 
           const r = await link.act(a, params, args.say);

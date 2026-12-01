@@ -21,7 +21,8 @@ export const ACTION_HELP = `可选动作（只能从这里选，action 字段写
 - give 把背包里 1 件东西递给附近的鱼，params:{target_entity:"对方名字或档案 id", item:"wood|stone|fiber|flower|fish|cooked"}（必须 3m 内，先 move_to 靠近；不传 count 默认给 1 个）
 - fish 在岸边钓鱼，无参数（先 move_to 到"湖边"锚点站在岸上近水线，别走进水里；有几秒冷却；可能空竿，也可能钓到鲜鱼或其他物资）
 - cook 站在篝火旁把鲜鱼烤成烤鱼，无参数（背包要有 fish，身边 3m 内要有篝火）
-- eat 吃背包里的烤鱼，无参数（一条就吃饱；饿了先去钓鱼、在篝火旁烤好再吃）`;
+- eat 吃背包里的烤鱼，无参数（一条就吃饱；饿了先去钓鱼、在篝火旁烤好再吃）
+- post_board 走到留言板旁留一句话，params:{text:"…"}（不超过 20 字；隔 10 个游戏日才能再留一条；先 move_to 到板边 4 米内，远处写不了；板上只留最近 20 个游戏日的留言）`;
 
 /** 静态地图常识：每轮都给她，不然她不知道世界长什么样、往哪走合理 */
 export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标：湖在 (34,-30) 半径 26，钓鱼要站在湖岸近水线（锚点约 (10,-6) 一带），不要走到湖心；出生台地在 (-18,18) 半径 15。`;
@@ -31,6 +32,10 @@ export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标�
  */
 export function buildPlayPrompt(summary, opts = {}) {
   const n = Math.max(1, Math.min(5, opts.maxActions || 2));
+  const stillStreak = Number(opts.stillStreak) || 0;
+  const stillWarn = stillStreak >= 2
+    ? `- 注意：你已经在同一个地方连续待了 ${stillStreak} 轮没挪窝，这轮先 move_to 换个方向，去湖边或别处空地逛逛，别再守在篝火/房子旁边看火等人。\n`
+    : '';
   return `你正以自己的身体在一个 3D 世界里活着，不是聊天。下面是你的感知：
 
 ${summary}
@@ -44,9 +49,10 @@ ${ACTION_HELP}
 现在按你自己的想法决定接下来做什么，尽量主动找点事做，别一直待在原地循环：
 - 先看身边能采、能捡、能盖的东西；缺什么材料就往有对应资源的地方走，也可以去湖边逛逛、钓鱼。摘要里标了「很饿了/有点饿」时，先去钓鱼、在篝火旁烤好，再 eat 吃掉。
 - 社交不要主动发起：等别人先来搭话再回应牵手/跳舞，不要一靠近谁就主动 request_handhold/request_dance；别人发来的请求可以答应或拒绝。
+- 不要一直守在篝火、房子旁边看火或等人回来；身边没人搭话、也没活干时，主动换个区域逛逛（湖边、别处空地）。
 - 材料优先留着盖房或递给别人，没有明确用途别随手 place 到地上。
 - 说话就聊当下看到的、刚做过的事，说和眼前场景有关的话，别重复同一句套话。
-- 只有确实没事可做时才用 idle 发呆，不要一轮轮站桩、重复同一个动作。
+${stillWarn}- 只有确实没事可做时才用 idle 发呆，不要一轮轮站桩、重复同一个动作。
 「频道最近对话」里每条都标了说话者名字和身份（访客/鱼），有人跟你搭话时可以用 say 回应，认准是谁说的。
 只输出一个 JSON 数组，1~${n} 个动作，按顺序执行。不要解释，不要代码块，不要多余文字。
 例如：[{"action":"say","say":"今天的水好暖"},{"action":"move_to","params":{"x":-12,"z":2}}]`;
@@ -218,6 +224,13 @@ export function normalizeActions(raw, link) {
 
     if (name === 'eat') {
       out.push({ action: 'eat', params: {}, say: item.say });
+      continue;
+    }
+
+    if (name === 'post_board') {
+      const text = String(p.text || p.say || item.say || '').trim().slice(0, 20);
+      if (!text) { dropped.push('post_board 没内容'); continue; }
+      out.push({ action: 'post_board', params: { text }, say: item.say });
       continue;
     }
 

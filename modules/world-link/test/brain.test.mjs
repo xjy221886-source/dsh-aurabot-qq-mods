@@ -105,6 +105,26 @@ test('normalizeActions：eat 无参数直接收进动作列表', () => {
   assert.deepEqual(actions[0].params, {})
 })
 
+test('normalizeActions：post_board 留言收进 params.text', () => {
+  const link = makeLink()
+  const { actions } = normalizeActions([{ action: 'post_board', params: { text: '今天湖边风很舒服' } }], link)
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].action, 'post_board')
+  assert.equal(actions[0].params.text, '今天湖边风很舒服')
+})
+
+test('normalizeActions：post_board 空内容进 dropped；超长截到 20 字', () => {
+  const link = makeLink()
+  const empty = normalizeActions([{ action: 'post_board', params: { text: '' } }], link)
+  assert.equal(empty.actions.length, 0)
+  assert.match(empty.dropped[0], /post_board 没内容/)
+
+  const long = '一二三四五六七八九十一二三四五六七八九十一二三四五六七' // 25 字
+  const { actions } = normalizeActions([{ action: 'post_board', params: { text: long } }], link)
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].params.text.length, 20)
+})
+
 test('normalizeActions：不认识的动作进 dropped，非数组输入给兜底提示', () => {
   const link = makeLink()
   const unknown = normalizeActions([{ action: 'fly' }], link)
@@ -121,6 +141,14 @@ test('buildPlayPrompt：带感知摘要、动作清单和动作数量上限', ()
   assert.match(p, /摘要内容/)
   assert.ok(p.includes(ACTION_HELP))
   assert.match(p, /1~3 个动作/)
+})
+
+test('buildPlayPrompt：连续没挪窝才提示出去逛逛', () => {
+  const quiet = buildPlayPrompt('摘要', { stillStreak: 1 })
+  assert.doesNotMatch(quiet, /没挪窝/)
+  const stuck = buildPlayPrompt('摘要', { stillStreak: 3 })
+  assert.match(stuck, /没挪窝/)
+  assert.match(stuck, /3 轮/)
 })
 
 test('buildSocialPrompt：牵手与跳舞措辞区分开', () => {

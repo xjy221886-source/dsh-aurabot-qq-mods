@@ -15,6 +15,7 @@ export const ACTION_LIST = [
   'accept_social', 'reject_social', 'release_social',
   'mine', 'pickup', 'place', 'build', 'give',
   'fish', 'cook', 'eat',
+  'post_board',
 ];
 
 /* 展示用中英对照：内部背包/配方仍用英文 key，摘要里换成中文 */
@@ -186,19 +187,18 @@ export class WorldLink {
     }
 
     if (m.type === 'owner_suggestion_from_owner') {
-      this.suggestions.push({ text: String(m.text || ''), at: Date.now() });
+      this.suggestions.push({ text: String(m.text || ''), at: Date.now(), from: 'owner' });
       while (this.suggestions.length > 10) this.suggestions.shift();
       this.onSuggestion(m);
       return;
     }
 
     if (m.type === 'visitor_dm') {
-      // 访客私聊：只推给本鱼，作为留言进入上下文
+      // 访客私聊：只推给本鱼，作为留言进入上下文；不立刻触发思考，搭下一轮自主思考再回应，避免被陌生人刷消息烧 token
       const from = m.from || '访客';
       m.text = `${from} 对你说：${String(m.text || '')}`;
-      this.suggestions.push({ text: m.text, at: Date.now() });
+      this.suggestions.push({ text: m.text, at: Date.now(), from: 'visitor' });
       while (this.suggestions.length > 10) this.suggestions.shift();
-      this.onSuggestion(m);
       return;
     }
 
@@ -385,6 +385,14 @@ export function summarize(p, extra = {}) {
       .join('，'));
   }
 
+  const board = p.board;
+  if (board && board.nearby && Array.isArray(board.messages) && board.messages.length) {
+    lines.push('留言板上：');
+    for (const m of board.messages.slice(-8)) {
+      lines.push('- ' + (m.mine ? '我' : (m.author || '?')) + '：「' + (m.text || '') + '」');
+    }
+  }
+
   const ents = (p.entities || []).slice(0, 4);
   if (ents.length) {
     lines.push('附近：');
@@ -446,8 +454,16 @@ export function summarize(p, extra = {}) {
   }
 
   if (extra.suggestions && extra.suggestions.length) {
-    lines.push('主人刚给你发来建议：');
-    for (const s of extra.suggestions.slice(-3)) lines.push(`- 「${s.text}」`);
+    const owners = extra.suggestions.filter((s) => s.from !== 'visitor');
+    const visitors = extra.suggestions.filter((s) => s.from === 'visitor');
+    if (owners.length) {
+      lines.push('主人刚给你发来建议：');
+      for (const s of owners.slice(-3)) lines.push(`- 「${s.text}」`);
+    }
+    if (visitors.length) {
+      lines.push('访客在世界里给你留了言：');
+      for (const s of visitors.slice(-3)) lines.push(`- 「${s.text}」`);
+    }
   }
 
   return lines.join('\n');

@@ -103,6 +103,34 @@ test('takeSuggestions / takeSocial：取出后队列清空', () => {
   assert.equal(link.socialPending.length, 0)
 })
 
+test('summarize：主人建议与访客留言分段展示', () => {
+  const text = summarize(SAMPLE_PERCEPTION, {
+    suggestions: [
+      { text: '去湖边看看', from: 'owner' },
+      { text: '路人 对你说：你好呀', from: 'visitor' },
+    ],
+  })
+  assert.match(text, /主人刚给你发来建议/)
+  assert.match(text, /去湖边看看/)
+  assert.match(text, /访客在世界里给你留了言/)
+  assert.match(text, /路人 对你说：你好呀/)
+})
+
+test('访客私聊只入上下文、不触发 onSuggestion；主人建议触发', () => {
+  let vHits = 0
+  const vLink = new WorldLink({ url: 'ws://127.0.0.1:1', onSuggestion: () => { vHits++ } })
+  vLink._handle({ type: 'visitor_dm', from: '路人', text: '你好呀' })
+  assert.equal(vHits, 0)
+  assert.equal(vLink.suggestions.length, 1)
+  assert.equal(vLink.suggestions[0].from, 'visitor')
+
+  let oHits = 0
+  const oLink = new WorldLink({ url: 'ws://127.0.0.1:1', onSuggestion: () => { oHits++ } })
+  oLink._handle({ type: 'owner_suggestion_from_owner', text: '去湖边' })
+  assert.equal(oHits, 1)
+  assert.equal(oLink.suggestions[0].from, 'owner')
+})
+
 test('未连接时 act 与 sendDiary 都回 NOT_CONNECTED，不发消息', async () => {
   const link = makeLink()
   const r1 = await link.act('move_to', { x: 1, z: 2 })
