@@ -12,7 +12,8 @@ import { WorldLink, summarize, travelSeconds } from './lib/link.mjs'
 import fs from 'node:fs'
 import {
   buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt, buildActionHelp,
-  extractJson, normalizeActions,
+  normalizeActions, parseDecision,
+  loadMind, compressMind, recordMindAction, recordMindEvent, setMindGoal, advanceMind,
 } from './lib/brain.mjs'
 
 const CODE_HINT = {
@@ -38,7 +39,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.7',
+  version: '0.1.8',
   api: 1,
   description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。服务器在海外，国内网络波动连不上属正常。',
   navGroup: 'market',
@@ -85,6 +86,7 @@ export default {
       pendingNote: null,
       noProfileStreak: 0,   // 连续收到“自己不在在线表”(NO_SUCH_PROFILE) 的次数，达到阈值主动重连
       stillStreak: 0,       // 连续几轮思考都没发生位移（没发 move_to），用来触发“出去逛逛”兜底提示
+      mind: loadMind(null), // 外置短状态：当下意图/心情/最近动作事件，无历史思考的记忆锚点
     };
 
     /* 档案凭证（profileId + token）持久化在模块数据文件里，不写进面板配置 */
@@ -125,6 +127,21 @@ export default {
       state.lastDiaryDate = d.lastDate || '';
       state.pendingNote = d.pendingNote || null;
     })();
+
+    /* 心境短状态（mind.json）：重启读回；断线/空感知不回写，避免把空感知固化成目标 */
+    function readMind() {
+      try {
+        const f = api.dataDir('mind.json');
+        if (fs.existsSync(f)) return loadMind(JSON.parse(fs.readFileSync(f, 'utf8')) || {});
+      } catch (e) { api.log.debug('读心境状态失败：' + e.message); }
+      return loadMind(null);
+    }
+    function persistMind() {
+      try {
+        fs.writeFileSync(api.dataDir('mind.json'), JSON.stringify(state.mind, null, 1), 'utf8');
+      } catch (e) { api.log.debug('写心境状态失败：' + e.message); }
+    }
+    state.mind = readMind();
 
     /* 单独的动作调试日志：记每轮决策的原始输出、被丢弃动作、每个动作的服务端回执。
        与 activities.jsonl（只记成功做成的事）分开，便于排查“动作没生效/被拒”。 */
@@ -238,22 +255,32 @@ export default {
 
         const summary = summarize(link.perception, { social: socialForPrompt, suggestions: sug });
 
+        // 剥掉主会话历史后，靠 mind 短状态维持“我刚才在干嘛、想干嘛”的连贯
+        const mindText = compressMind(state.mind);
         let prompt;
         const helpText = buildActionHelp(link);
-        if (kind === 'social' && focus) prompt = buildSocialPrompt(summary, focus, { helpText });
-        else if (kind === 'suggestion') prompt = buildSuggestionPrompt(summary, (extra && extra.text) || '', { helpText });
-        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2, stillStreak: state.stillStreak, helpText });
+        const mindOpts = { helpText, mindText };
+        if (kind === 'social' && focus) prompt = buildSocialPrompt(summary, focus, mindOpts);
+        else if (kind === 'suggestion') prompt = buildSuggestionPrompt(summary, (extra && extra.text) || '', mindOpts);
+        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2, stillStreak: state.stillStreak, ...mindOpts });
 
         const raw = await api.think(prompt, { title: '开放世界·' + kind, timeoutMs: 120_000 });
 
-        const { actions, dropped } = normalizeActions(extractJson(raw), link);
+        const decision = parseDecision(raw);
+        const { actions, dropped } = normalizeActions(decision.actions, link);
         if (kind === 'auto' || kind === 'suggestion') link.socialPending.length = 0;
 
-        debugLog('decide', { kind, dropped, actionCount: actions.length, raw: String(raw || '').slice(0, 200) });
+        // 没处理完的建议/访客留言挂进 mind，下一轮还看得到，不靠主会话历史记
+        for (const sg of sug) {
+          if (sg && sg.text) recordMindEvent(state.mind, String(sg.text).slice(0, 30));
+        }
+
+        debugLog('decide', { kind, dropped, actionCount: actions.length, goal: decision.goal, raw: String(raw || '').slice(0, 200) });
 
         if (!actions.length) {
           state.lastDecision = '这次没想出能做的动作' + (dropped.length ? '（' + dropped[0] + '）' : '');
           api.log.debug('开放世界：模型没给有效动作 > ' + String(raw || '').slice(0, 120));
+          persistMind();
           return;
         }
 
@@ -292,6 +319,15 @@ export default {
             await sleep(900);
           }
           if (a.action === 'accept_social' && r.accepted && confirmed) rememberSocial(link, a.params.request_id);
+
+          // 只把回执确认过的动作写进 mind；超时未确认的不记，口径与长期记忆一致
+          if (r.accepted && confirmed) {
+            const verb = VERB[a.action] || a.action;
+            recordMindAction(state.mind, a.say ? `${verb}「${a.say}」` : verb);
+            if (['request_handhold', 'request_dance', 'accept_social', 'reject_social', 'release_social'].includes(a.action)) {
+              recordMindEvent(state.mind, verb);
+            }
+          }
         }
 
         state.lastDecision = results
@@ -303,6 +339,14 @@ export default {
         const active = results.some((r) => r.ok && r.action !== 'idle');
         const moved = results.some((r) => r.action === 'move_to' && r.ok);
         state.stillStreak = moved ? 0 : state.stillStreak + 1;
+
+        // 模型本轮给出新目标就采用；否则按推进/卡顿推进混合换轨判据，落盘 mind
+        if (decision.goal) {
+          setMindGoal(state.mind, decision.goal, decision.why, decision.mood);
+        } else {
+          advanceMind(state.mind, { moved, active });
+        }
+        persistMind();
 
         // 硬兜底：连续多轮啥实事都没干、也没挪窝（守在篝火/房子旁发呆站桩），主动挪到附近空地逛逛。
         // 只在自主思考轮触发；正在牵手/跳舞不硬拆伴；落点由服务端做地形与回弹校验，被拒不重试。
@@ -376,6 +420,25 @@ export default {
       persistDiary();
     }
 
+    /* 读今天落盘的活动流水（activities.jsonl），给日记轮回顾用；无历史上下文下不靠记忆翻旧账 */
+    function readTodayActivities() {
+      try {
+        const f = api.dataDir('activities.jsonl');
+        if (!fs.existsSync(f)) return [];
+        const today = todayKey();
+        return fs.readFileSync(f, 'utf8').split('\n')
+          .filter(Boolean)
+          .map((line) => { try { return JSON.parse(line); } catch (e) { return null; } })
+          .filter((x) => x && x.text && todayKeyOf(x.t) === today)
+          .slice(-12)
+          .map((x) => x.text);
+      } catch (e) { api.log.debug('读活动流水失败：' + e.message); return []; }
+    }
+    function todayKeyOf(ms) {
+      const d = new Date(Number(ms) || Date.now());
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
     /* 每个自然日最多写一篇：没写过就根据今天的经历生成一句心情+趣事，回传服务端；离线先存本地 */
     async function maybeWriteDiary() {
       const link = state.link;
@@ -385,8 +448,11 @@ export default {
       if (state.pendingNote) return;
 
       const summary = summarize(link.perception, { social: link.socialPending, suggestions: [] });
+      const todayActs = readTodayActivities();
+      const actBlock = todayActs.length ? '今天做成的事：\n- ' + todayActs.join('\n- ') + '\n' : '';
+      const mindBlock = compressMind(state.mind);
       const prompt =
-        `这是你在开放世界里今天的经历回顾。写今天的心情和一件有趣/难忘的小事（一句话，不超过 50 字）。\n\n${summary}\n\n只输出 JSON：{"mood":"心情两三个字","note":"感受或趣事，50 字以内"}`;
+        `这是你在开放世界里今天的经历回顾。写今天的心情和一件有趣/难忘的小事（一句话，不超过 50 字）。\n\n${actBlock}${mindBlock ? mindBlock + '\n\n' : ''}当下感知：\n${summary}\n\n只输出 JSON：{"mood":"心情两三个字","note":"感受或趣事，50 字以内"}`;
 
       let raw;
       try {
@@ -618,6 +684,8 @@ export default {
         lastBlocked: state.lastBlocked || '',
         history: state.history.slice(0, 6),
         events: state.events.slice(0, 8),
+        mind: state.mind,
+        mindText: compressMind(state.mind),
       };
     });
 

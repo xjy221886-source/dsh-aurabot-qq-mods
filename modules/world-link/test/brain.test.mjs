@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 import {
   buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt, buildActionHelp,
   extractJson, normalizeActions, ACTION_HELP,
+  createMind, loadMind, compressMind, recordMindAction, recordMindEvent,
+  setMindGoal, advanceMind, parseDecision,
 } from '../lib/brain.mjs'
 import { WorldLink } from '../lib/link.mjs'
 
@@ -174,4 +176,91 @@ test('buildActionHelp：无元数据回退内置清单；有元数据拼下发�
   assert.match(help, /wave/)
   assert.match(help, /挥挥手/)
   assert.doesNotMatch(help, /move_to/)
+})
+
+/* ---------------- mind 外置状态 ---------------- */
+
+test('loadMind：空/损坏输入回退空状态；过期条目被清掉', () => {
+  const empty = loadMind(null)
+  assert.deepEqual(empty.lastActions, [])
+  assert.equal(empty.goal, '')
+
+  const now = Date.now()
+  const old = now - 11 * 60 * 1000
+  const m = loadMind({
+    goal: '去台地', why: '湖边采完了', mood: '好奇',
+    lastActions: [{ text: '老动作', at: old }, { text: '新动作', at: now }],
+    recentEvents: [{ text: '老事件', at: old }],
+  })
+  assert.equal(m.goal, '去台地')
+  assert.deepEqual(m.lastActions.map((x) => x.text), ['新动作'])
+  assert.deepEqual(m.recentEvents, [])
+})
+
+test('compressMind：拼出打算/心情/最近动作/事件；空状态返回空串', () => {
+  assert.equal(compressMind(createMind()), '')
+  const m = loadMind({
+    goal: '去台地看看', why: '湖边花采完了', mood: '好奇',
+    lastActions: [{ text: '采花×3', at: Date.now() }],
+    recentEvents: [{ text: '鲸小鱼打了招呼', at: Date.now() }],
+  })
+  const text = compressMind(m)
+  assert.match(text, /去台地看看/)
+  assert.match(text, /湖边花采完了/)
+  assert.match(text, /心情好奇/)
+  assert.match(text, /采花×3/)
+  assert.match(text, /鲸小鱼打了招呼/)
+})
+
+test('recordMindAction：最多留 3 条，相邻重复只刷新时间不堆叠', () => {
+  const m = createMind()
+  const now = Date.now()
+  recordMindAction(m, '采花', now)
+  recordMindAction(m, '采花', now + 1000)
+  recordMindAction(m, '钓鱼', now + 2000)
+  recordMindAction(m, '烤鱼', now + 3000)
+  recordMindAction(m, '吃饭', now + 4000)
+  assert.equal(m.lastActions.length, 3)
+  assert.deepEqual(m.lastActions.map((x) => x.text), ['钓鱼', '烤鱼', '吃饭'])
+})
+
+test('recordMindEvent：事件同样最多留 3 条', () => {
+  const m = createMind()
+  for (let i = 1; i <= 5; i++) recordMindEvent(m, '事件' + i, Date.now() + i)
+  assert.equal(m.recentEvents.length, 3)
+  assert.deepEqual(m.recentEvents.map((x) => x.text), ['事件3', '事件4', '事件5'])
+})
+
+test('advanceMind：有推进清卡顿；连续 2 轮没推进清空目标', () => {
+  const m = createMind()
+  setMindGoal(m, '去台地', '湖边采完了', '好奇')
+  // 第一轮有移动 → 不卡
+  advanceMind(m, { moved: true, active: true })
+  assert.equal(m.goal, '去台地')
+  // 两轮都没推进 → 清空目标
+  advanceMind(m, { moved: false, active: false })
+  const r = advanceMind(m, { moved: false, active: false })
+  assert.equal(r.switched, true)
+  assert.equal(m.goal, '')
+})
+
+test('advanceMind：同一目标磨满 5 轮也强制换轨', () => {
+  const m = createMind()
+  setMindGoal(m, '守在篝火旁', '等人')
+  let last
+  for (let i = 0; i < 5; i++) last = advanceMind(m, { moved: true, active: true })
+  assert.equal(last.switched, true)
+  assert.equal(m.goal, '')
+})
+
+test('parseDecision：裸数组只出动作；对象带出 goal/why/mood', () => {
+  const arr = parseDecision('[{"action":"idle"}]')
+  assert.deepEqual(arr.actions, [{ action: 'idle' }])
+  assert.equal(arr.goal, '')
+
+  const obj = parseDecision('{"goal":"去台地","why":"湖边采完","mood":"好奇","actions":[{"action":"move_to","params":{"x":-18,"z":18}}]}')
+  assert.equal(obj.goal, '去台地')
+  assert.equal(obj.why, '湖边采完')
+  assert.equal(obj.mood, '好奇')
+  assert.equal(obj.actions.length, 1)
 })

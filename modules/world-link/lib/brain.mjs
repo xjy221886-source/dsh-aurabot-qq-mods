@@ -40,6 +40,7 @@ export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标�
 export function buildPlayPrompt(summary, opts = {}) {
   const n = Math.max(1, Math.min(5, opts.maxActions || 2));
   const helpText = opts.helpText || ACTION_HELP;
+  const mindText = opts.mindText || '';
   const stillStreak = Number(opts.stillStreak) || 0;
   const stillWarn = stillStreak >= 2
     ? `- 注意：你已经在同一个地方连续待了 ${stillStreak} 轮没挪窝，这轮先 move_to 换个方向，去湖边或别处空地逛逛，别再守在篝火/房子旁边看火等人。\n`
@@ -48,7 +49,7 @@ export function buildPlayPrompt(summary, opts = {}) {
 
 ${summary}
 
-${MAP_INFO}
+${mindText ? mindText + '\n' : ''}${MAP_INFO}
 
 ${helpText}
 
@@ -69,11 +70,12 @@ ${stillWarn}- 只有确实没事可做时才用 idle 发呆，不要一轮轮站
 /** 有人向你发起牵手/跳舞时的小提示 */
 export function buildSocialPrompt(summary, request, opts = {}) {
   const helpText = opts.helpText || ACTION_HELP;
+  const mindText = opts.mindText || '';
   return `有人在世界里向你发起了请求。
 
 ${summary}
 
-${helpText}
+${mindText ? mindText + '\n' : ''}${helpText}
 
 ${request.from_name} 想跟你${request.kind === 'dance' ? '跳舞' : '牵手'}（request_id=${request.request_id}）。
 你想答应吗？可以先用 say 回一句再决定，也可以直接拒绝。只输出 JSON 数组，1~2 个动作，不要解释。`;
@@ -82,11 +84,12 @@ ${request.from_name} 想跟你${request.kind === 'dance' ? '跳舞' : '牵手'}�
 /** 主人或访客从 QQ / 网页发来一句留言时 */
 export function buildSuggestionPrompt(summary, text, opts = {}) {
   const helpText = opts.helpText || ACTION_HELP;
+  const mindText = opts.mindText || '';
   return `有人在开放世界里给你留了言：「${text}」。
 
 ${summary}
 
-${helpText}
+${mindText ? mindText + '\n' : ''}${helpText}
 
 这条留言不是命令，是对方的想法；你可以先用 say 回应，也可以照做、只做一部分或者不去做（比如现在做不到）。
 只输出 JSON 数组，1~3 个动作，不要解释。`;
@@ -248,4 +251,142 @@ export function normalizeActions(raw, link) {
   }
 
   return { actions: out, dropped };
+}
+
+/* ---------------------------------------------------------------- 心境状态（mind.json）
+ * 无历史思考的外置短状态：只记当下意图、心情、最近动作与事件，
+ * 每轮压成一小段塞进 prompt，思考完回写；不存长流水账。
+ */
+
+const MIND_TTL_MS = 10 * 60 * 1000;   // 最近动作/事件条目超过 10 分钟视为过期
+const MIND_MAX_LAST = 3;              // lastActions / recentEvents 各留几条
+const GOAL_MAX_ROUNDS = 5;            // 同一目标磨满 5 轮强制换轨
+const STALL_MAX = 2;                   // 连续 2 轮没推进强制换轨
+
+export function createMind() {
+  return {
+    goal: '', why: '', mood: '',
+    lastActions: [], recentEvents: [],
+    goalRound: 0, stallStreak: 0, updatedAt: 0,
+  };
+}
+
+function cleanExpired(list, at) {
+  const now = at || Date.now();
+  return (Array.isArray(list) ? list : [])
+    .filter((x) => x && x.text && now - (x.at || 0) < MIND_TTL_MS)
+    .slice(-MIND_MAX_LAST);
+}
+
+/** 从持久化文件读回 mind；字段缺失/损坏都回退到空状态 */
+export function loadMind(raw) {
+  const m = createMind();
+  if (raw && typeof raw === 'object') {
+    m.goal = String(raw.goal || '');
+    m.why = String(raw.why || '');
+    m.mood = String(raw.mood || '');
+    m.goalRound = Number(raw.goalRound) || 0;
+    m.stallStreak = Number(raw.stallStreak) || 0;
+    m.updatedAt = Number(raw.updatedAt) || 0;
+    m.lastActions = cleanExpired(raw.lastActions);
+    m.recentEvents = cleanExpired(raw.recentEvents);
+  }
+  return m;
+}
+
+/** 把 mind 压成 prompt 里的一小段；空状态返回空串 */
+export function compressMind(mind) {
+  if (!mind) return '';
+  const lines = [];
+  if (mind.goal) {
+    let g = `你目前的打算：「${mind.goal}」`;
+    if (mind.why) g += `（${mind.why}）`;
+    if (mind.mood) g += `，心情${mind.mood}`;
+    lines.push(g);
+  } else if (mind.mood) {
+    lines.push(`心情${mind.mood}。`);
+  }
+  const acts = (mind.lastActions || []).map((x) => x.text).filter(Boolean);
+  if (acts.length) lines.push('最近做过：' + acts.join('、') + '。');
+  const evs = (mind.recentEvents || []).map((x) => x.text).filter(Boolean);
+  if (evs.length) lines.push('最近发生：' + evs.join('、') + '。');
+  return lines.join('\n');
+}
+
+/** 记一条本轮成功做成的动作（相邻重复只刷新时间，不堆叠） */
+export function recordMindAction(mind, text, at) {
+  const t = String(text || '').trim();
+  if (!mind || !t) return;
+  mind.lastActions = cleanExpired(mind.lastActions, at);
+  const last = mind.lastActions[mind.lastActions.length - 1];
+  if (last && last.text === t) { last.at = at || Date.now(); return; }
+  mind.lastActions.push({ text: t.slice(0, 30), at: at || Date.now() });
+  while (mind.lastActions.length > MIND_MAX_LAST) mind.lastActions.shift();
+  mind.updatedAt = at || Date.now();
+}
+
+/** 记一条最近发生的社交/访客事件 */
+export function recordMindEvent(mind, text, at) {
+  const t = String(text || '').trim();
+  if (!mind || !t) return;
+  mind.recentEvents = cleanExpired(mind.recentEvents, at);
+  mind.recentEvents.push({ text: t.slice(0, 30), at: at || Date.now() });
+  while (mind.recentEvents.length > MIND_MAX_LAST) mind.recentEvents.shift();
+  mind.updatedAt = at || Date.now();
+}
+
+/** 设定新目标，重置换轨计数 */
+export function setMindGoal(mind, goal, why, mood, at) {
+  if (!mind) return;
+  mind.goal = String(goal || '').trim().slice(0, 30);
+  mind.why = String(why || '').trim().slice(0, 40);
+  if (mood) mind.mood = String(mood).trim().slice(0, 12);
+  mind.goalRound = 0;
+  mind.stallStreak = 0;
+  mind.updatedAt = at || Date.now();
+}
+
+/**
+ * 一轮结束后推进换轨判据（混合策略）：
+ * - 本轮有移动或做成实事 → 视为推进，清卡顿计数；
+ * - 连续 STALL_MAX 轮没推进，或同一目标磨满 GOAL_MAX_ROUNDS → 清空目标，下一轮重新定。
+ * 返回 { switched: 是否清空了当前目标 }。
+ */
+export function advanceMind(mind, { moved, active } = {}, at) {
+  if (!mind) return { switched: false };
+  const now = at || Date.now();
+  mind.goalRound += 1;
+  const progressed = !!(moved || active);
+  mind.stallStreak = progressed ? 0 : mind.stallStreak + 1;
+  let switched = false;
+  if (mind.goal && (mind.stallStreak >= STALL_MAX || mind.goalRound >= GOAL_MAX_ROUNDS)) {
+    mind.goal = '';
+    mind.why = '';
+    mind.stallStreak = 0;
+    mind.goalRound = 0;
+    switched = true;
+  }
+  mind.updatedAt = now;
+  return { switched };
+}
+
+/**
+ * 解析模型本轮输出：动作数组 + 可选的目标/心情意图。
+ * 兼容裸数组（现状）与对象 { goal, why, mood, actions:[...] }。
+ */
+export function parseDecision(text) {
+  const out = { actions: extractJson(text), goal: '', why: '', mood: '' };
+  const t = stripFence(text);
+  const fo = t.indexOf('{'), lo = t.lastIndexOf('}');
+  if (fo >= 0 && lo > fo) {
+    try {
+      const obj = JSON.parse(t.slice(fo, lo + 1));
+      if (obj && typeof obj === 'object') {
+        if (typeof obj.goal === 'string') out.goal = obj.goal.trim().slice(0, 30);
+        if (typeof obj.why === 'string') out.why = obj.why.trim().slice(0, 40);
+        if (typeof obj.mood === 'string') out.mood = obj.mood.trim().slice(0, 12);
+      }
+    } catch (e) { /* 退回数组解析结果 */ }
+  }
+  return out;
 }
