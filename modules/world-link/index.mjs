@@ -11,7 +11,7 @@
 import { WorldLink, summarize, travelSeconds } from './lib/link.mjs'
 import fs from 'node:fs'
 import {
-  buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt,
+  buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt, buildActionHelp,
   extractJson, normalizeActions,
 } from './lib/brain.mjs'
 
@@ -38,7 +38,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.6',
+  version: '0.1.7',
   api: 1,
   description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。服务器在海外，国内网络波动连不上属正常。',
   navGroup: 'market',
@@ -239,9 +239,10 @@ export default {
         const summary = summarize(link.perception, { social: socialForPrompt, suggestions: sug });
 
         let prompt;
-        if (kind === 'social' && focus) prompt = buildSocialPrompt(summary, focus);
-        else if (kind === 'suggestion') prompt = buildSuggestionPrompt(summary, (extra && extra.text) || '');
-        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2, stillStreak: state.stillStreak });
+        const helpText = buildActionHelp(link);
+        if (kind === 'social' && focus) prompt = buildSocialPrompt(summary, focus, { helpText });
+        else if (kind === 'suggestion') prompt = buildSuggestionPrompt(summary, (extra && extra.text) || '', { helpText });
+        else prompt = buildPlayPrompt(summary, { maxActions: Number(s.actionsPerThink) || 2, stillStreak: state.stillStreak, helpText });
 
         const raw = await api.think(prompt, { title: '开放世界·' + kind, timeoutMs: 120_000 });
 

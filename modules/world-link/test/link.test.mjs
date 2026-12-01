@@ -158,3 +158,15 @@ test('ACTION_LIST 覆盖移动、社交、采集、建造、钓鱼、烹饪、�
     assert.ok(ACTION_LIST.includes(a), `动作 ${a} 应在清单里`)
   }
 })
+
+test('动作清单：无握手元数据时回退内置 ACTION_LIST；下发后用服务端清单', () => {
+  const link = makeLink()
+  assert.deepEqual(link.actionNames, ACTION_LIST)
+  assert.ok(link.hasAction('move_to'))
+  assert.ok(!link.hasAction('fly'))
+
+  link.meta = { actions: [{ name: 'move_to' }, { name: 'say' }, { name: 'wave' }] }
+  assert.deepEqual(link.actionNames, ['move_to', 'say', 'wave'])
+  assert.ok(link.hasAction('wave'))
+  assert.ok(!link.hasAction('fish'))
+})

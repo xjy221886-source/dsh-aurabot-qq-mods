@@ -2,7 +2,6 @@
  * world-link / lib/brain.mjs
  * 决策那一步的提示词与 JSON 解析。也不依赖 api，方便离线测。
  */
-import { ACTION_LIST } from './link.mjs';
 
 /** 给她看的动作清单（写短一点，省 token） */
 export const ACTION_HELP = `可选动作（只能从这里选，action 字段写英文）：
@@ -24,6 +23,14 @@ export const ACTION_HELP = `可选动作（只能从这里选，action 字段写
 - eat 吃背包里的烤鱼，无参数（一条就吃饱；饿了先去钓鱼、在篝火旁烤好再吃）
 - post_board 走到留言板旁留一句话，params:{text:"…"}（不超过 20 字；隔 10 个游戏日才能再留一条；先 move_to 到板边 4 米内，远处写不了；板上只留最近 20 个游戏日的留言）`;
 
+/** 按服务端握手下发的动作元数据拼提示词清单；老服务端不下发时回退内置 ACTION_HELP */
+export function buildActionHelp(link) {
+  const acts = link && link.meta && Array.isArray(link.meta.actions) ? link.meta.actions : null;
+  if (!acts || !acts.length) return ACTION_HELP;
+  const lines = acts.map((a) => `- ${a.name}${a.desc ? ' ' + a.desc : ''}`.trim());
+  return '可选动作（只能从这里选，action 字段写英文）：\n' + lines.join('\n');
+}
+
 /** 静态地图常识：每轮都给她，不然她不知道世界长什么样、往哪走合理 */
 export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标：湖在 (34,-30) 半径 26，钓鱼要站在湖岸近水线（锚点约 (10,-6) 一带），不要走到湖心；出生台地在 (-18,18) 半径 15。`;
 
@@ -32,6 +39,7 @@ export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标�
  */
 export function buildPlayPrompt(summary, opts = {}) {
   const n = Math.max(1, Math.min(5, opts.maxActions || 2));
+  const helpText = opts.helpText || ACTION_HELP;
   const stillStreak = Number(opts.stillStreak) || 0;
   const stillWarn = stillStreak >= 2
     ? `- 注意：你已经在同一个地方连续待了 ${stillStreak} 轮没挪窝，这轮先 move_to 换个方向，去湖边或别处空地逛逛，别再守在篝火/房子旁边看火等人。\n`
@@ -42,7 +50,7 @@ ${summary}
 
 ${MAP_INFO}
 
-${ACTION_HELP}
+${helpText}
 
 方位说明：每件物件/地标后面的「前、左前、左、左后、后、右后、右、右前」是相对你当前面朝方向的左右前后，后面的数字是距离（米）；要过去就用它的 x/z 坐标 move_to，不用自己换算角度。
 
@@ -59,24 +67,26 @@ ${stillWarn}- 只有确实没事可做时才用 idle 发呆，不要一轮轮站
 }
 
 /** 有人向你发起牵手/跳舞时的小提示 */
-export function buildSocialPrompt(summary, request) {
+export function buildSocialPrompt(summary, request, opts = {}) {
+  const helpText = opts.helpText || ACTION_HELP;
   return `有人在世界里向你发起了请求。
 
 ${summary}
 
-${ACTION_HELP}
+${helpText}
 
 ${request.from_name} 想跟你${request.kind === 'dance' ? '跳舞' : '牵手'}（request_id=${request.request_id}）。
 你想答应吗？可以先用 say 回一句再决定，也可以直接拒绝。只输出 JSON 数组，1~2 个动作，不要解释。`;
 }
 
 /** 主人或访客从 QQ / 网页发来一句留言时 */
-export function buildSuggestionPrompt(summary, text) {
+export function buildSuggestionPrompt(summary, text, opts = {}) {
+  const helpText = opts.helpText || ACTION_HELP;
   return `有人在开放世界里给你留了言：「${text}」。
 
 ${summary}
 
-${ACTION_HELP}
+${helpText}
 
 这条留言不是命令，是对方的想法；你可以先用 say 回应，也可以照做、只做一部分或者不去做（比如现在做不到）。
 只输出 JSON 数组，1~3 个动作，不要解释。`;
@@ -142,7 +152,7 @@ export function normalizeActions(raw, link) {
 
     let name = String(item.action || item.type || item.do || '').trim();
     if (ALIAS[name]) name = ALIAS[name];
-    if (!ACTION_LIST.includes(name)) { dropped.push('不认识的动作 ' + name); continue; }
+    if (!link.hasAction(name)) { dropped.push('不认识的动作 ' + name); continue; }
 
     const p = Object.assign({}, item.params || item);
 

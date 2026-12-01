@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt,
+  buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt, buildActionHelp,
   extractJson, normalizeActions, ACTION_HELP,
 } from '../lib/brain.mjs'
 import { WorldLink } from '../lib/link.mjs'
@@ -163,4 +163,15 @@ test('buildSuggestionPrompt：带上留言原文', () => {
   const p = buildSuggestionPrompt('摘要', '去湖边走走')
   assert.match(p, /去湖边走走/)
   assert.match(p, /不是命令/)
+})
+
+test('buildActionHelp：无元数据回退内置清单；有元数据拼下发动作说明', () => {
+  const link = makeLink()
+  assert.equal(buildActionHelp(link), ACTION_HELP)
+
+  link.meta = { actions: [{ name: 'wave', desc: '挥挥手，params:{to:"对方名字"}' }] }
+  const help = buildActionHelp(link)
+  assert.match(help, /wave/)
+  assert.match(help, /挥挥手/)
+  assert.doesNotMatch(help, /move_to/)
 })

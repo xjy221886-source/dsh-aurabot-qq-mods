@@ -48,6 +48,7 @@ export class WorldLink {
     this.perception = null;         // 最近一次感知
     this.perceptionAt = 0;
     this.hello = null;
+    this.meta = null;               // 服务端握手下发的动作/物品/配方元数据；老服务端不下发时回退内置清单
 
     this.socialPending = [];        // 未回应的社交请求
     this.suggestions = [];          // 主人给的建议（未处理）
@@ -144,6 +145,16 @@ export class WorldLink {
     return !!this.perception && Date.now() - this.perceptionAt < 8000;
   }
 
+  /** 当前可用动作名：优先服务端握手下发的清单，老服务端不下发时回退内置 ACTION_LIST */
+  get actionNames() {
+    const acts = this.meta && Array.isArray(this.meta.actions) ? this.meta.actions.map((a) => a.name) : null;
+    return (acts && acts.length) ? acts : ACTION_LIST;
+  }
+
+  hasAction(name) {
+    return this.actionNames.includes(name);
+  }
+
   _handle(m) {
     if (m.type === 'hello_error') {
       this.setStatus('error', m.message || m.code || '接入被拒绝');
@@ -155,6 +166,7 @@ export class WorldLink {
 
     if (m.type === 'hello') {
       this.hello = m;
+      this.meta = m.meta || null;
       // 新建档：服务端下发 profile_id + token，存回供下次回访
       if (m.profile_id) {
         this.profileId = m.profile_id;
@@ -223,7 +235,7 @@ export class WorldLink {
     if (!this.connected) {
       return Promise.resolve({ accepted: false, code: 'NOT_CONNECTED', message: '还没连上世界' });
     }
-    if (!ACTION_LIST.includes(action)) {
+    if (!this.hasAction(action)) {
       return Promise.resolve({ accepted: false, code: 'UNKNOWN_ACTION', message: '不认识的动作：' + action });
     }
 
